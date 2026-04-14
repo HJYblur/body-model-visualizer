@@ -100,6 +100,12 @@ Finally, run:
 ```shell
 python main.py
 ```
+To work with only one model family (for example, SMPL-X only), run:
+```shell
+python main.py --body-models SMPLX
+```
+This allows running the visualizer without downloading all body model families.
+
 If you want to enable web visualization, run:
 ```shell
 python main.py --web
