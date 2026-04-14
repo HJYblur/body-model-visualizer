@@ -37,7 +37,7 @@ import numpy as np
 import open3d as o3d
 from loguru import logger
 import open3d.visualization.gui as gui
-import scipy.spatial.transform.rotation as R
+from scipy.spatial.transform import Rotation as R
 import open3d.visualization.rendering as rendering
 
 
@@ -326,7 +326,7 @@ class AppWindow:
     SELECTED_JOINT = None
     BODY_TRANSL = None
 
-    def __init__(self, width, height):
+    def __init__(self, width, height, body_models=None):
         self.settings = Settings()
         resource_path = gui.Application.instance.resource_path
         self.settings.new_ibl_name = resource_path + "/" + AppWindow.DEFAULT_IBL
@@ -540,23 +540,35 @@ class AppWindow:
         # ----------------------------------- #
         # ------- BODY MODEL SETTINGS ------- #
         # ----------------------------------- #
-        self.preload_body_models()
+        requested_models = body_models if body_models is not None else AppWindow.BODY_MODEL_NAMES
+        self._enabled_body_models = [bm for bm in AppWindow.BODY_MODEL_NAMES if bm in requested_models]
+        self.preload_body_models(self._enabled_body_models)
+        self._enabled_body_models = [
+            bm for bm in self._enabled_body_models
+            if any(f'{bm.lower()}-{gender.lower()}' in AppWindow.PRELOADED_BODY_MODELS
+                   for gender in AppWindow.BODY_MODEL_GENDERS[bm])
+        ]
+        if len(self._enabled_body_models) == 0:
+            raise RuntimeError(
+                "No body models could be loaded. "
+                "Please verify --body-models and data/body_models/* paths."
+            )
         self._scene.scene.show_ground_plane(self.settings.show_ground, rendering.Scene.GroundPlane(0))
         self.model_settings = gui.CollapsableVert("Model settings", 0,
                                                   gui.Margins(em, 0, 0, 0))
         self.model_settings.set_is_open(True)
 
         self._body_model = gui.Combobox()
-        for bm in AppWindow.BODY_MODEL_NAMES:
+        for bm in self._enabled_body_models:
             self._body_model.add_item(bm)
 
         self._body_model_gender = gui.Combobox()
-        for gender in AppWindow.BODY_MODEL_GENDERS[AppWindow.BODY_MODEL_NAMES[0]]:
+        for gender in AppWindow.BODY_MODEL_GENDERS[self._enabled_body_models[0]]:
             self._body_model_gender.add_item(gender)
 
         # ------- BODY MODEL BETAS SETTINGS ------- #
         self._body_model_shape_comp = gui.Combobox()
-        for i in range(AppWindow.BODY_MODEL_N_BETAS[AppWindow.BODY_MODEL_NAMES[0]]):
+        for i in range(AppWindow.BODY_MODEL_N_BETAS[self._enabled_body_models[0]]):
             self._body_model_shape_comp.add_item(f'{i+1:02d}')
 
         self._body_beta_val = gui.Slider(gui.Slider.DOUBLE)
@@ -583,7 +595,7 @@ class AppWindow:
 
         # ------- BODY MODEL POSE SETTINGS ------- #
         self._body_pose_comp = gui.Combobox()
-        for k in AppWindow.POSE_PARAMS[AppWindow.BODY_MODEL_NAMES[0]].keys():
+        for k in AppWindow.POSE_PARAMS[self._enabled_body_models[0]].keys():
             self._body_pose_comp.add_item(k)
 
         self._body_pose_joint = gui.Combobox()
@@ -604,7 +616,7 @@ class AppWindow:
         self._show_joint_labels = gui.Checkbox("Show joint labels")
         self._show_joint_labels.set_on_checked(self._on_show_joint_labels)
 
-        self._on_body_model(AppWindow.BODY_MODEL_NAMES[0], 0)
+        self._on_body_model(self._enabled_body_models[0], 0)
         # self._on_body_pose_comp(list(AppWindow.POSE_PARAMS[AppWindow.BODY_MODEL_NAMES[0]].keys())[0], 0)
         self._body_model.set_on_selection_changed(self._on_body_model)
         self._body_model_gender.set_on_selection_changed(self._on_body_model_gender)
@@ -1054,7 +1066,7 @@ class AppWindow:
         bp = self._body_pose_comp.selected_text
         ji = int(self._body_pose_joint.selected_text.split('-')[0])
         euler_angle = [val, self._body_pose_joint_y.int_value, self._body_pose_joint_z.int_value]
-        axis_angle = R.Rotation.from_euler('xyz', euler_angle, degrees=True).as_rotvec()
+        axis_angle = R.from_euler('xyz', euler_angle, degrees=True).as_rotvec()
         AppWindow.POSE_PARAMS[bm][bp][0, ji] = torch.from_numpy(axis_angle)
 
         self.load_body_model(
@@ -1068,7 +1080,7 @@ class AppWindow:
         bp = self._body_pose_comp.selected_text
         ji = int(self._body_pose_joint.selected_text.split('-')[0])
         euler_angle = [self._body_pose_joint_x.int_value, val, self._body_pose_joint_z.int_value]
-        axis_angle = R.Rotation.from_euler('xyz', euler_angle, degrees=True).as_rotvec()
+        axis_angle = R.from_euler('xyz', euler_angle, degrees=True).as_rotvec()
         AppWindow.POSE_PARAMS[bm][bp][0, ji] = torch.from_numpy(axis_angle)
 
         self.load_body_model(
@@ -1082,7 +1094,7 @@ class AppWindow:
         bp = self._body_pose_comp.selected_text
         ji = int(self._body_pose_joint.selected_text.split('-')[0])
         euler_angle = [self._body_pose_joint_x.int_value, self._body_pose_joint_y.int_value, val]
-        axis_angle = R.Rotation.from_euler('xyz', euler_angle, degrees=True).as_rotvec()
+        axis_angle = R.from_euler('xyz', euler_angle, degrees=True).as_rotvec()
         AppWindow.POSE_PARAMS[bm][bp][0, ji] = torch.from_numpy(axis_angle)
 
         self.load_body_model(
@@ -1430,10 +1442,11 @@ class AppWindow:
             g.compute_vertex_normals()
             self._scene.scene.add_geometry(f"__ground_{idx:04d}__", g, self.settings._materials[Settings.LIT])
 
-    def preload_body_models(self):
+    def preload_body_models(self, body_models):
         from smplx import SMPL, SMPLX, MANO, FLAME
 
-        for body_model in AppWindow.BODY_MODEL_NAMES:
+        AppWindow.PRELOADED_BODY_MODELS.clear()
+        for body_model in body_models:
             for gender in AppWindow.BODY_MODEL_GENDERS[body_model]:
                 logger.info(f'Loading {body_model}-{gender}')
                 extra_params = {'gender': gender}
@@ -1441,8 +1454,15 @@ class AppWindow:
                     extra_params['use_pca'] = False
                     extra_params['flat_hand_mean'] = True
                     extra_params['use_face_contour'] = True
-                model = eval(body_model.upper())(f'data/body_models/{body_model.lower()}', **extra_params)
-                AppWindow.PRELOADED_BODY_MODELS[f'{body_model.lower()}-{gender.lower()}'] = model
+                model_path = f'data/body_models/{body_model.lower()}'
+                if not os.path.isdir(model_path):
+                    logger.warning(f'Skipping {body_model}-{gender}: missing path "{model_path}"')
+                    continue
+                try:
+                    model = eval(body_model.upper())(model_path, **extra_params)
+                    AppWindow.PRELOADED_BODY_MODELS[f'{body_model.lower()}-{gender.lower()}'] = model
+                except Exception as exc:
+                    logger.warning(f'Failed loading {body_model}-{gender}: {exc}')
         logger.info(f'Loaded body models {AppWindow.PRELOADED_BODY_MODELS.keys()}')
 
     # @torch.no_grad()
@@ -1559,7 +1579,14 @@ def main(args):
     # for rendering and prepares the cross-platform window abstraction.
     gui.Application.instance.initialize()
 
-    w = AppWindow(1920, 1080)
+    body_models = [model.upper() for model in args.body_models]
+    unsupported_models = sorted(set(body_models) - set(AppWindow.BODY_MODEL_NAMES))
+    if unsupported_models:
+        raise ValueError(
+            f"Unsupported body models: {unsupported_models}. "
+            f"Supported values: {AppWindow.BODY_MODEL_NAMES}"
+        )
+    w = AppWindow(1920, 1080, body_models=body_models)
 
     # Run the event loop. This will not return until the last window is closed.
     gui.Application.instance.run()
@@ -1568,6 +1595,12 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument('--web', action='store_true', help='Enable web visualization')
+    parser.add_argument(
+        '--body-models',
+        nargs='+',
+        default=["SMPL", "SMPLX", "MANO", "FLAME"],
+        help='Subset of body models to enable (e.g. --body-models SMPLX).',
+    )
 
     args = parser.parse_args()
     main(args)
